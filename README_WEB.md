@@ -1,4 +1,4 @@
-# PSM web system (version 9)
+# PSM web system (version 17)
 
 `app.py` is the final web system. It uses the same `data\psm.db` as the standalone OCR tool and reuses the existing `psm_database` code. Version 7 adds one table, PENSYARAH, and the role 'Pensyarah' (supervisor review, 23 Dec 2026). An existing database is upgraded once with `python scripts\migrate_add_pensyarah.py` (backup first, no record deleted).
 
@@ -8,7 +8,7 @@
 |---|---|
 | Not logged in | Utama, Log Masuk (email, matric number or staff number), Daftar (type decided by email: @alfateh.upnm.edu.my = Pelajar, @upnm.edu.my = Pensyarah), Lupa Kata Laluan |
 | Pelajar | Halaman Utama (with the archive list: title + short abstract), Semakan Persamaan (form), Hasil Analisis Persamaan, Log Keluar |
-| Pensyarah | Arkib PSM: one page with Cari Tajuk (the typed title is compared with every record's title and abstract; each result shows where its percentage comes from), Kategori and Tahun filters, full abstracts; Log Keluar |
+| Pensyarah | Arkib PSM: one page with Cari Tajuk (a record is listed only if its title or abstract has one of the typed words (TF-IDF) or a word from the same group in `psm_similarity\sinonim.py`, e.g. tempahan = reservasi; ordered by a percentage from the title (60%) and abstract (40%); each card shows the matched words and the abstract sentence), Kategori and Tahun filters, full abstracts; Log Keluar |
 | Pentadbir | Halaman Utama, Pengurusan Arkib PSM (search, filter, view, edit, delete, CSV export), Tambah Rekod PSM (form, OCR from PDF/image, CSV import), Semakan Persamaan, Log Keluar |
 
 Only Malay abstracts (ABSTRAK_BM) are used in this phase.
@@ -72,7 +72,7 @@ python scripts\backup_db.py
 
 ## Step 2: copy the files
 
-1. Right-click `PSM_Web_Update_v9.zip` > Extract All, to a temporary folder.
+1. Right-click `PSM_Web_Update_v17.zip` > Extract All, to a temporary folder.
 2. Copy everything inside it into `PSM_Project`.
 3. Windows will ask about the files from the earlier versions. Choose **Replace the files in the destination**.
 4. The old embedding cache in `model_cache` is detected as outdated and rebuilt automatically; you do not need to delete it.
@@ -169,7 +169,7 @@ All tests use temporary databases.
 
 ## Settings (for evaluation, not visible to users)
 
-`psm_similarity\config.py`: method weights `weight_tfidf` / `weight_sbert` (0.40 / 0.60), field weights `weight_title` / `weight_content` (0.40 / 0.60), `top_k` (5), `same_category_only` (False), `use_english_abstract` (False), `chunk_max_words` (80). Pensyarah Cari Tajuk: `search_weight_tfidf` / `search_weight_sbert` (0.30 / 0.70), `search_weight_title` / `search_weight_abstract` (0.60 / 0.40). All weights are provisional until evaluated.
+`psm_similarity\config.py`: method weights `weight_tfidf` / `weight_sbert` (0.40 / 0.60), field weights `weight_title` / `weight_content` (0.40 / 0.60), `top_k` (5), `same_category_only` (False), `use_english_abstract` (False), `chunk_max_words` (80). Pensyarah Cari Tajuk: `search_weight_tfidf` / `search_weight_sbert` (0.30 / 0.70), `search_weight_title` / `search_weight_abstract` (0.60 / 0.40), synonym groups in `psm_similarity\sinonim.py` (check with `python scripts\check_title_search.py "sistem tempahan"`), `search_generic_ratio` 0.40. All weights and limits are provisional until evaluated.
 
 ## Problems
 

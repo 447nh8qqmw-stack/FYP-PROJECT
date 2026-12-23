@@ -12,6 +12,13 @@ melalui terhadap tersebut para setiap semua satu
 the a an of for and or in on to with by from at as is are be this that using based via
 """.split())
 
+# Words found in most project titles. They still count in the percentage,
+# but a title is never treated as "related" only because it shares one of them.
+GENERIC_TITLE_WORDS = frozenset("""
+sistem system aplikasi application app berasaskan based menggunakan using
+pembangunan development membangunkan develop projek project
+""".split())
+
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
 _LETTER_WORD_RE = re.compile(r"[^\W\d_]+", re.UNICODE)
 # Sentence ends, or a blank line. A single line break (common in OCR text) is
@@ -50,10 +57,24 @@ def split_sentences(text) -> list:
     return [" ".join(p.split()) for p in parts if p and p.strip()]
 
 
-def excerpt_sentences(text, max_words: int = 50) -> list:
-    """Single sentences (long ones split into word windows) for the explanation."""
-    out = []
+def excerpt_sentences(text, max_words: int = 50, min_words: int = 6) -> list:
+    """Sentences for the explanation. Long ones are split into word windows;
+    very short fragments (e.g. "Hal ini kerana.") are joined to the next sentence."""
+    merged, carry = [], ""
     for sentence in split_sentences(text):
+        sentence = f"{carry} {sentence}".strip() if carry else sentence
+        if len(sentence.split()) < min_words:
+            carry = sentence
+            continue
+        merged.append(sentence)
+        carry = ""
+    if carry:
+        if merged:
+            merged[-1] = f"{merged[-1]} {carry}"
+        else:
+            merged.append(carry)
+    out = []
+    for sentence in merged:
         words = sentence.split()
         for i in range(0, len(words), max_words):
             out.append(" ".join(words[i:i + max_words]))

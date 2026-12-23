@@ -35,19 +35,21 @@ class SimilarityConfig:
     weight_title: float = 0.40
     weight_content: float = 0.60
 
-    # ---- Pensyarah "Cari Tajuk" (only a title is typed) ----------------
-    # The typed title is compared with each record's TITLE and ABSTRACT:
-    #   S_tajuk   = search_weight_tfidf x TF-IDF + search_weight_sbert x SBERT   (title <-> title)
-    #   S_abstrak = search_weight_tfidf x TF-IDF + search_weight_sbert x SBERT   (title <-> abstract;
-    #               SBERT uses the abstract sentence closest to the typed title)
-    #   S_akhir   = search_weight_title x S_tajuk + search_weight_abstract x S_abstrak
-    # A short title shares few exact words with other titles and almost none
-    # with a long abstract, so meaning (SBERT) gets more weight here than in
-    # the five-field student check. Provisional: evaluate before finalising.
+    # ---- Pensyarah "Cari Tajuk" (title <-> titles only) -------------------
+    # A record is listed only if its title or abstract contains one of the typed key words
+    # (exact word, TF-IDF) or a word from the same group in sinonim.py
+    # (e.g. tempahan = reservasi). Very common title words ("sistem",
+    # "aplikasi", ...) never count on their own (text.GENERIC_TITLE_WORDS and
+    # search_generic_ratio = share of titles a word may appear in).
+    # Percentage of a listed record (title AND abstract):
+    #   S_tajuk   = search_weight_tfidf x TF-IDF(typed, title)    + search_weight_sbert x SBERT(typed, title)
+    #   S_abstrak = search_weight_tfidf x TF-IDF(typed, abstract) + search_weight_sbert x SBERT(typed, closest abstract sentence)
+    #   S         = search_weight_title x S_tajuk + search_weight_abstract x S_abstrak
     search_weight_tfidf: float = 0.30
     search_weight_sbert: float = 0.70
     search_weight_title: float = 0.60
     search_weight_abstract: float = 0.40
+    search_generic_ratio: float = 0.40
 
     top_k: int = 5
 
@@ -70,6 +72,9 @@ class SimilarityConfig:
     # Abstract sentences longer than this are split when looking for the single
     # sentence shown to the user as an explanation.
     excerpt_max_words: int = 50
+    # Sentences shorter than this ("Hal ini kerana.") are joined to the next
+    # sentence, so a tiny fragment is never shown as the closest sentence.
+    excerpt_min_words: int = 6
 
     # TF-IDF settings (titles and abstracts use separate vectorizers).
     tfidf_ngram_max: int = 2          # unigrams + bigrams

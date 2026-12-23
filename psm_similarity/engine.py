@@ -35,7 +35,7 @@ import numpy as np
 from . import text as T
 from .config import SimilarityConfig
 
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 FIELDS = ("objektif", "skop", "konsep")
 
 
@@ -95,6 +95,13 @@ def _sha(text: str) -> str:
 
 def _clip(x) -> float:
     return float(min(1.0, max(0.0, float(x))))
+
+
+def _count_phrase(tokens: list, phrase: str) -> int:
+    """How many times a word (or a multi-word phrase) occurs in a token list."""
+    words = phrase.split()
+    n = len(words)
+    return sum(1 for i in range(len(tokens) - n + 1) if tokens[i:i + n] == words) if n else 0
 
 
 def _title_for_sbert(title: str) -> str:
@@ -213,7 +220,8 @@ class SimilarityEngine:
     def _fingerprint_of(self, archive) -> str:
         h = hashlib.sha256()
         c = self.config
-        h.update(f"{c.model_name}|{c.use_english_abstract}|{c.chunk_max_words}|{c.excerpt_max_words}".encode())
+        h.update(f"{c.model_name}|{c.use_english_abstract}|{c.chunk_max_words}|{c.excerpt_max_words}|"
+                 f"{c.excerpt_min_words}".encode())
         for r in archive:
             h.update(json.dumps([r["id_rekod_psm"], r["tajuk"], r["id_kategori"], r["kategori"],
                                  r["tahun"], self._content_text(r)], ensure_ascii=False).encode())
@@ -248,7 +256,8 @@ class SimilarityEngine:
     def _cache_settings(self) -> dict:
         return {"version": CACHE_VERSION, "model": self.config.model_name,
                 "chunk_max_words": self.config.chunk_max_words,
-                "excerpt_max_words": self.config.excerpt_max_words}
+                "excerpt_max_words": self.config.excerpt_max_words,
+                "excerpt_min_words": self.config.excerpt_min_words}
 
     def _read_cache(self) -> dict:
         path = self._cache_path()
@@ -314,7 +323,8 @@ class SimilarityEngine:
             if not old or old["hash"] != _sha(content):
                 entry.update(hash=_sha(content),
                              chunks=T.chunk_text(content, self.config.chunk_max_words),
-                             sentences=T.excerpt_sentences(content, self.config.excerpt_max_words))
+                             sentences=T.excerpt_sentences(content, self.config.excerpt_max_words,
+                                                           self.config.excerpt_min_words))
                 jobs.append((rid, "content"))
             if not old or old["title_hash"] != _sha(title):
                 entry.update(title_hash=_sha(title), title_text=title)
@@ -377,26 +387,39 @@ class SimilarityEngine:
             ea, eb = self.encoder.encode([_title_for_sbert(title_a), _title_for_sbert(title_b)])
             return self._pair(tfidf, float(ea @ eb))
 
+    def _generic_words(self, field: str = "tajuk") -> set:
+        """GENERIC_TITLE_WORDS plus any word found in too many archive titles
+        (field="tajuk") or abstracts (field="abstrak"), e.g. "pengguna", "data"."""
+        counts = {}
+        for r in self._records:
+            text = r["tajuk"] if field == "tajuk" else self._content_text(r)
+            for w in set(T.title_tokens(text)):
+                counts[w] = counts.get(w, 0) + 1
+        n = max(1, len(self._records))
+        common = {w for w, c in counts.items() if c / n >= self.config.search_generic_ratio and n >= 5}
+        return set(T.GENERIC_TITLE_WORDS) | common
+
     def search_titles(self, conn, title: str, top_k=None, id_kategori=None, tahun=None) -> dict:
-        """Pensyarah "Cari Tajuk": compare one typed title with every record's
-        title AND abstract (weights in config.py, search_weight_*):
+        """Pensyarah "Cari Tajuk".
 
-            S_tajuk   = w_tfidf x TF-IDF(title, title)    + w_sbert x SBERT(title, title)
-            S_abstrak = w_tfidf x TF-IDF(title, abstract) + w_sbert x SBERT(title, closest abstract sentence)
-            S_akhir   = w_title x S_tajuk + w_abstract x S_abstrak
-
-        Kategori and tahun are filters (they limit which records are compared).
-        top_k=None returns every record, sorted by S_akhir.
-        Nothing is written to the database; the typed title is not stored.
+        A record is RELATED (and returned) only if its TITLE or ABSTRACT contains
+          * one of the typed key words (exact word, as TF-IDF sees it), or
+          * a word from the same group in sinonim.py (e.g. tempahan = reservasi).
+        Generic words never count on their own: "sistem", "aplikasi", ... and
+        words found in too many titles / abstracts ("pengguna", "data", ...).
+        Listed records are ordered by their percentage (title AND abstract):
+            S_tajuk   = w_tfidf x TF-IDF(key words, title)    + w_sbert x SBERT(typed, title)
+            S_abstrak = w_tfidf x TF-IDF(key words, abstract) + w_sbert x SBERT(typed, closest abstract sentence)
+            S         = w_title x S_tajuk + w_abstract x S_abstrak      (weights: config.py search_weight_*)
+        TF-IDF (the words) uses the typed key words only - generic words are left out.
+        SBERT (the meaning) uses the whole typed title.
+        Kategori and tahun are filters. Nothing is stored.
         """
+        from .sinonim import SINONIM
+
         started = time.time()
         cfg = self.config
         wt, ws = cfg.search_weight_tfidf, cfg.search_weight_sbert
-
-        def pair(tfidf, sbert):
-            tfidf, sbert = _clip(tfidf), _clip(sbert)
-            return {"tfidf": tfidf, "sbert": sbert, "hibrid": wt * tfidf + ws * sbert}
-
         with self._lock:
             self.refresh(conn)
             candidates = [r for r in self._eligible if r["id_rekod_psm"] in self._emb]
@@ -404,41 +427,90 @@ class SimilarityEngine:
                 candidates = [r for r in candidates if r["id_kategori"] == id_kategori]
             if tahun is not None:
                 candidates = [r for r in candidates if r["tahun"] == tahun]
-            if not candidates:
-                raise EmptyArchiveError("Tiada rekod PSM tersedia untuk carian.")
+            generic = self._generic_words()
+            query_keys = [w for w in dict.fromkeys(T.title_tokens(title)) if w not in generic]
+            query_text = f' {" ".join(T.title_tokens(title))} '
+            # synonym groups that the typed title belongs to -> {group word: typed word}
+            related_words = {}
+            for group in SINONIM:
+                typed = sorted((w for w in group if f" {w} " in query_text), key=lambda w: (-len(w), w))
+                if typed:
+                    for other in group:
+                        if other not in typed and other not in generic and \
+                                not any(f" {other} " in f" {t} " for t in typed):
+                            related_words.setdefault(other, typed[0])
+            base = {"padanan": [], "bilangan_dibandingkan": len(candidates), "bilangan_berkaitan": 0,
+                    "kata_kunci": query_keys, "kata_umum": [w for w in T.title_tokens(title) if w in generic],
+                    "kata_seerti": sorted(related_words), "pemberat_kaedah": (wt, ws),
+                    "pemberat_medan": (cfg.search_weight_title, cfg.search_weight_abstract)}
+            if not candidates or not query_keys:
+                base["masa_saat"] = round(time.time() - started, 2)
+                return base
+
             all_index = {r["id_rekod_psm"]: i for i, r in enumerate(self._records)}
             elig_index = {r["id_rekod_psm"]: i for i, r in enumerate(self._eligible)}
-            title_tfidf = self._title_index.scores(title)        # fitted on titles
-            abstract_tfidf = self._content_index.scores(title)   # fitted on abstracts
+            # TF-IDF uses the key words only, so a generic word such as "sistem"
+            # does not add points to every title that also says "sistem".
+            key_text = " ".join(w for w in T.title_tokens(title) if w not in generic)
+            title_tfidf = self._title_index.scores(key_text)
+            abstract_tfidf = self._content_index.scores(key_text)
             q = self.encoder.encode([_title_for_sbert(title)])[0]
-            query_words = T.title_tokens(title)
             hits = []
+            generic_abstract = self._generic_words("abstrak")
             for r in candidates:
                 rid = r["id_rekod_psm"]
+                title_tokens = T.title_tokens(r["tajuk"])
+                abstract_tokens = T.title_tokens(self._content_text(r))
+                title_text = f' {" ".join(title_tokens)} '
+                abstract_text = f' {" ".join(abstract_tokens)} '
+                matches = []
+                wanted = [(w, w, "sama") for w in query_keys] + \
+                         [(other, typed, "seerti") for other, typed in related_words.items()]
+                for kata, kata_anda, jenis in wanted:
+                    if any(kata != m["kata"] and kata in m["kata"].split() or m["kata"] in kata.split()
+                           for m in matches):
+                        continue      # "kod qr" when "qr" already matched (or the other way round)
+                    in_title = f" {kata} " in title_text
+                    in_abstract = f" {kata} " in abstract_text and (in_title or kata not in generic_abstract)
+                    if not (in_title or in_abstract):
+                        continue
+                    sentence = next((x for x in self._emb[rid]["sentences"]
+                                     if f" {kata} " in f' {" ".join(T.title_tokens(x))} '), None) if in_abstract else None
+                    matches.append({"kata": kata, "kata_anda": kata_anda, "jenis": jenis,
+                                    "dalam_tajuk": in_title, "dalam_abstrak": in_abstract, "ayat": sentence,
+                                    "kali_tajuk": _count_phrase(title_tokens, kata) if in_title else 0,
+                                    "kali_abstrak": _count_phrase(abstract_tokens, kata) if in_abstract else 0})
+                if not matches:
+                    continue          # not related: not shown
                 e = self._emb[rid]
-                tajuk = pair(title_tfidf[all_index[rid]], e["title_emb"] @ q)
-                sentence_scores = e["sent_emb"] @ q
-                best = int(np.argmax(sentence_scores))
-                abstrak = pair(abstract_tfidf[elig_index[rid]], sentence_scores[best])
-                akhir = cfg.search_weight_title * tajuk["hibrid"] + cfg.search_weight_abstract * abstrak["hibrid"]
-                abstract_words = set(T.title_tokens(self._content_text(r)))
+                tajuk = {"tfidf": _clip(title_tfidf[all_index[rid]]), "sbert": _clip(e["title_emb"] @ q)}
+                tajuk["hibrid"] = wt * tajuk["tfidf"] + ws * tajuk["sbert"]
+                sent_scores = e["sent_emb"] @ q
+                best = int(np.argmax(sent_scores))
+                abstrak = {"tfidf": _clip(abstract_tfidf[elig_index[rid]]),
+                           "sbert": _clip(float(sent_scores[best])), "ayat": e["sentences"][best]}
+                abstrak["hibrid"] = wt * abstrak["tfidf"] + ws * abstrak["sbert"]
+                skor = cfg.search_weight_title * tajuk["hibrid"] + cfg.search_weight_abstract * abstrak["hibrid"]
                 hits.append({
                     "id_rekod_psm": rid, "tajuk": r["tajuk"], "id_kategori": r["id_kategori"],
                     "kategori": r["kategori"], "tahun": r["tahun"],
                     "abstrak_bm": r["abstrak_bm"], "abstrak_bi": r["abstrak_bi"],
-                    "skor": akhir, "pasangan_tajuk": tajuk, "pasangan_abstrak": abstrak,
-                    "istilah_tajuk": T.shared_terms(title, r["tajuk"]),
-                    "istilah_abstrak": list(dict.fromkeys(w for w in query_words if w in abstract_words)),
-                    "ayat_hampir": e["sentences"][best],
+                    "skor": skor, "pasangan_tajuk": tajuk, "pasangan_abstrak": abstrak,
+                    "pemberat_kaedah": (wt, ws),
+                    "pemberat_medan": (cfg.search_weight_title, cfg.search_weight_abstract),
+                    "perkataan_sama": [m["kata"] for m in matches if m["jenis"] == "sama"],
+                    "perkataan_seerti": [{"kata_anda": m["kata_anda"], "kata_tajuk": m["kata"]}
+                                         for m in matches if m["jenis"] == "seerti"],
+                    "padanan_perkataan": matches,
+                    "dalam_tajuk": any(m["dalam_tajuk"] for m in matches),
+                    "berkaitan": True,
                 })
             hits.sort(key=lambda h: (-round(h["skor"], cfg.tie_decimals), h["id_rekod_psm"]))
             top = hits if top_k is None else hits[: max(1, int(top_k))]
             for rank, h in enumerate(top, start=1):
                 h["kedudukan"] = rank
-            return {"padanan": top, "bilangan_dibandingkan": len(candidates),
-                    "pemberat_kaedah": (wt, ws),
-                    "pemberat_medan": (cfg.search_weight_title, cfg.search_weight_abstract),
-                    "masa_saat": round(time.time() - started, 2)}
+            base.update(padanan=top, bilangan_berkaitan=len(hits), masa_saat=round(time.time() - started, 2))
+            return base
 
     def analyse(self, conn, proposal: dict) -> dict:
         """Return the top matches for one proposal (nothing is written to the DB)."""

@@ -347,9 +347,17 @@ html, body, .stApp,
     padding: 5px 0; border-bottom: 1px dashed #D5E3F2; font-size: 13.5px; }
 .psm-src-text { color: var(--psm-text); }
 .psm-src-how { display: block; color: var(--psm-text-muted); font-size: 12px; }
+.psm-calc { width: 100%; border-collapse: collapse; font-size: 13px; }
+.psm-calc th { text-align: left; color: var(--psm-navy); font-weight: 600; padding: 6px 8px;
+               border-bottom: 2px solid #dbe6f3; }
+.psm-calc td { padding: 6px 8px; border-bottom: 1px solid #eef3f9; color: var(--psm-text); }
+.psm-calc-total td { border-bottom: none; color: var(--psm-navy); font-weight: 600; }
 .psm-src-bar { height: 7px; background: #FFFFFF; border-radius: 999px; overflow: hidden; border: 1px solid var(--psm-border); }
 .psm-src-bar > div { height: 100%; background: var(--psm-blue); border-radius: 999px; }
 .psm-src-val { text-align: right; font-weight: 600; color: var(--psm-navy); }
+.psm-match-list { margin: 2px 0 4px 18px; padding: 0; font-size: 14px; color: var(--psm-text); }
+.psm-match-list li { margin: 3px 0; }
+.psm-src mark { background: #FFE58F; color: inherit; padding: 0 2px; border-radius: 3px; }
 @media (max-width: 768px) { .psm-src-row { grid-template-columns: 1fr 60px; } .psm-src-bar { display: none; } }
 
 /* ---------- archive management ---------- */

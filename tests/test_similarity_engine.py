@@ -5,7 +5,6 @@ fast and offline. These tests check the PLUMBING (scores, ranking, cache,
 refresh), not the semantic quality of the real model.
 Run:  python -m unittest tests.test_similarity_engine -v
 """
-import hashlib
 import re
 import sys
 import tempfile
@@ -22,9 +21,12 @@ from psm_similarity import EmptyArchiveError, SimilarityConfig, SimilarityEngine
 
 
 class HashEncoder:
-    """Test stand-in for Sentence-BERT: bag of hashed words, L2-normalised."""
+    """Test stand-in for Sentence-BERT: bag of words (one slot per word), L2-normalised.
+    Only identical words are similar; it knows no meaning."""
 
-    def __init__(self, dim=128):
+    _vocab = {}     # shared, so every encoder gives a word the same slot
+
+    def __init__(self, dim=8192):
         self.dim, self.texts = dim, 0
 
     def encode(self, texts):
@@ -32,7 +34,7 @@ class HashEncoder:
         out = np.zeros((len(texts), self.dim), np.float32)
         for i, t in enumerate(texts):
             for w in re.findall(r"\w+", t.lower()):
-                out[i, int(hashlib.md5(w.encode()).hexdigest(), 16) % self.dim] += 1
+                out[i, self._vocab.setdefault(w, len(self._vocab) % self.dim)] += 1
             n = np.linalg.norm(out[i])
             out[i] /= n if n else 1
         return out
@@ -233,37 +235,109 @@ class EngineTest(unittest.TestCase):
         self.engine.analyse(self.conn, proposal("Sistem Parkir"))
         self.assertEqual(before, snapshot())
 
-    def test_title_search_for_lecturers(self):
-        r = self.engine.search_titles(self.conn, "Aplikasi Kad Perniagaan Digital Menggunakan NFC", top_k=2)
-        self.assertEqual(len(r["padanan"]), 2)
+    # ------------------------------------------- Pensyarah Cari Tajuk
+    def test_title_search_lists_titles_with_the_same_word(self):
+        r = self.engine.search_titles(self.conn, "Kad Perniagaan")
+        self.assertEqual([h["id_rekod_psm"] for h in r["padanan"]], [self.ids["kad"]])
+        h = r["padanan"][0]
+        self.assertEqual(h["perkataan_sama"], ["kad", "perniagaan"])
+        t, a = h["pasangan_tajuk"], h["pasangan_abstrak"]
+        self.assertAlmostEqual(t["hibrid"], 0.3 * t["tfidf"] + 0.7 * t["sbert"], places=6)
+        self.assertAlmostEqual(a["hibrid"], 0.3 * a["tfidf"] + 0.7 * a["sbert"], places=6)
+        self.assertAlmostEqual(h["skor"], 0.6 * t["hibrid"] + 0.4 * a["hibrid"], places=6)
         self.assertEqual(r["pemberat_kaedah"], (0.3, 0.7))
         self.assertEqual(r["pemberat_medan"], (0.6, 0.4))
-        top = r["padanan"][0]
-        self.assertEqual(top["id_rekod_psm"], self.ids["kad"])
-        self.assertAlmostEqual(top["pasangan_tajuk"]["hibrid"], 1.0, places=5)
-        for h in r["padanan"]:
-            t, a = h["pasangan_tajuk"], h["pasangan_abstrak"]
-            self.assertAlmostEqual(t["hibrid"], 0.3 * t["tfidf"] + 0.7 * t["sbert"], places=6)
-            self.assertAlmostEqual(a["hibrid"], 0.3 * a["tfidf"] + 0.7 * a["sbert"], places=6)
-            self.assertAlmostEqual(h["skor"], 0.6 * t["hibrid"] + 0.4 * a["hibrid"], places=6)
-            self.assertIn(h["ayat_hampir"], h["abstrak_bm"])
-        only_iot = self.engine.search_titles(self.conn, "Sistem Parkir", top_k=10, id_kategori=2)
-        self.assertEqual([h["id_rekod_psm"] for h in only_iot["padanan"]], [self.ids["parkir"]])
-        everything = self.engine.search_titles(self.conn, "Sistem Parkir")          # top_k=None: all records
-        self.assertEqual(len(everything["padanan"]), 3)
-        scores = [h["skor"] for h in everything["padanan"]]
-        self.assertEqual(scores, sorted(scores, reverse=True))
-        only_2021 = self.engine.search_titles(self.conn, "Sistem Parkir", tahun=2021)
-        self.assertEqual([h["id_rekod_psm"] for h in only_2021["padanan"]], [self.ids["game"]])
 
-    def test_title_search_also_uses_the_abstract(self):
-        # "ultrasonik" and "penderia" are only in the parking ABSTRACT, not in any title
-        r = self.engine.search_titles(self.conn, "Penderia Ultrasonik Pintar")
-        top = r["padanan"][0]
-        self.assertEqual(top["id_rekod_psm"], self.ids["parkir"])
-        self.assertEqual(top["pasangan_tajuk"]["tfidf"], 0.0)
-        self.assertGreater(top["pasangan_abstrak"]["tfidf"], 0.0)
-        self.assertEqual(set(top["istilah_abstrak"]), {"penderia", "ultrasonik"})
+    def test_word_only_in_the_abstract_is_also_listed(self):
+        # "ultrasonik" and "penderia" are only in the parking ABSTRACT
+        r = self.engine.search_titles(self.conn, "Penderia Ultrasonik")
+        self.assertEqual([h["id_rekod_psm"] for h in r["padanan"]], [self.ids["parkir"]])
+        m = r["padanan"][0]["padanan_perkataan"]
+        self.assertEqual([(x["kata"], x["dalam_tajuk"], x["dalam_abstrak"]) for x in m],
+                         [("penderia", False, True), ("ultrasonik", False, True)])
+        self.assertIn("ultrasonik", m[0]["ayat"])
+        self.assertEqual(self.engine.search_titles(self.conn, "Robot Penyapu Lantai")["padanan"], [])
+
+    def test_word_in_the_abstract_raises_the_percentage(self):
+        records.add_record(self.conn, self.aid, 2, "Sistem Penderia Pintar Rumah",
+                           "Abstrak ujian rumah pintar dengan kawalan lampu dan kipas sahaja.")
+        r = self.engine.search_titles(self.conn, "Penderia")
+        scores = [h["skor"] for h in r["padanan"]]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        parkir = next(h for h in r["padanan"] if h["id_rekod_psm"] == self.ids["parkir"])
+        self.assertGreater(parkir["pasangan_abstrak"]["tfidf"], 0.0)   # "penderia" is in its abstract
+
+    def test_word_count_in_abstract_is_reported(self):
+        records.add_record(self.conn, self.aid, 2, "Sistem Kawalan Lampu Rumah",
+                           "Penderia cahaya digunakan. Data penderia dihantar ke pelayan. "
+                           "Setiap penderia diuji tiga kali dalam projek ini.")
+        r = self.engine.search_titles(self.conn, "penderia")
+        h = next(h for h in r["padanan"] if h["tajuk"] == "Sistem Kawalan Lampu Rumah")
+        m = h["padanan_perkataan"][0]
+        self.assertEqual((m["kata"], m["dalam_tajuk"], m["kali_abstrak"]), ("penderia", False, 3))
+        self.assertIn("ayat", h["pasangan_abstrak"])
+
+    def test_generic_word_adds_no_tfidf(self):
+        """'sistem' is generic: a title sharing only 'sistem' gets 0 title TF-IDF."""
+        records.add_record(self.conn, self.aid, 2, "Sistem Kawalan Lampu Rumah",
+                           "Abstrak ujian tentang penderia cahaya untuk lampu rumah sahaja.")
+        r = self.engine.search_titles(self.conn, "sistem penderia")
+        h = next(h for h in r["padanan"] if h["tajuk"] == "Sistem Kawalan Lampu Rumah")
+        self.assertEqual(h["pasangan_tajuk"]["tfidf"], 0.0)
+
+    def test_generic_words_alone_are_not_enough(self):
+        r = self.engine.search_titles(self.conn, "Sistem Aplikasi Menggunakan")
+        self.assertEqual(r["kata_kunci"], [])
+        self.assertEqual(r["padanan"], [])
+        self.assertIn("sistem", r["kata_umum"])
+
+    def test_synonym_list_finds_related_titles(self):
+        # tempahan = reservasi is in psm_similarity/sinonim.py
+        records.add_record(self.conn, self.aid, 1, "Sistem Reservasi Bilik Mesyuarat",
+                           "Abstrak ujian sistem reservasi bilik mesyuarat untuk pejabat sahaja.")
+        r = self.engine.search_titles(self.conn, "Tempahan Dewan")
+        self.assertEqual([h["tajuk"] for h in r["padanan"]], ["Sistem Reservasi Bilik Mesyuarat"])
+        self.assertEqual(r["padanan"][0]["perkataan_seerti"], [{"kata_anda": "tempahan", "kata_tajuk": "reservasi"}])
+        self.assertIn("reservasi", r["kata_seerti"])
+        # two-word group member: "aliran optik" -> "optical flow"
+        records.add_record(self.conn, self.aid, 3, "Pengesanan Gerakan Teknik Optical Flow",
+                           "Abstrak ujian pengesanan gerakan menggunakan teknik optical flow sahaja.")
+        r = self.engine.search_titles(self.conn, "Aliran Optik")
+        self.assertEqual([h["tajuk"] for h in r["padanan"]], ["Pengesanan Gerakan Teknik Optical Flow"])
+
+    def test_unrelated_word_is_never_matched_by_meaning_alone(self):
+        # the real model once scored "alam" ~ "penyulitan" 0.82; meaning alone no longer lists a title
+        records.add_record(self.conn, self.aid, 4, "Sistem Penyembunyian Dan Penyulitan Teks",
+                           "Abstrak ujian penyulitan teks ke dalam imej sahaja untuk tujuan ujian.")
+        r = self.engine.search_titles(self.conn, "Bencana Alam")
+        self.assertNotIn("Sistem Penyembunyian Dan Penyulitan Teks", [h["tajuk"] for h in r["padanan"]])
+
+    def test_title_search_says_where_the_word_appears(self):
+        r = self.engine.search_titles(self.conn, "Sistem NFC")
+        m = r["padanan"][0]["padanan_perkataan"]
+        self.assertEqual(len(m), 1)
+        self.assertEqual((m[0]["kata"], m[0]["dalam_tajuk"], m[0]["dalam_abstrak"]), ("nfc", True, True))
+        self.assertIn("NFC", m[0]["ayat"])
+        # a title word that is not in the abstract
+        records.add_record(self.conn, self.aid, 1, "Sistem Kod QR Stor Senjata",
+                           "Abstrak ujian tentang keselamatan stor dan pengeluaran senjata sahaja.")
+        r = self.engine.search_titles(self.conn, "Sistem QR")
+        hit = next(h for h in r["padanan"] if h["tajuk"] == "Sistem Kod QR Stor Senjata")
+        self.assertEqual([(x["kata"], x["dalam_abstrak"]) for x in hit["padanan_perkataan"]], [("qr", False)])
+        self.assertEqual(hit["perkataan_seerti"], [])      # "kod qr" not repeated after "qr"
+
+    def test_title_search_filters(self):
+        r = self.engine.search_titles(self.conn, "Kad Perniagaan", id_kategori=2)
+        self.assertEqual(r["padanan"], [])
+        r = self.engine.search_titles(self.conn, "Kad Perniagaan", tahun=2022)
+        self.assertEqual(len(r["padanan"]), 1)
+
+    def test_tiny_sentence_fragments_are_joined(self):
+        from psm_similarity.text import excerpt_sentences
+        parts = excerpt_sentences("Sistem ini dibangunkan untuk pelajar universiti. Hal ini kerana. "
+                                  "Banyak masalah berlaku setiap tahun di kampus. Ok.")
+        self.assertEqual(parts, ["Sistem ini dibangunkan untuk pelajar universiti.",
+                                 "Hal ini kerana. Banyak masalah berlaku setiap tahun di kampus. Ok."])
 
     def test_weights_must_add_up_to_one(self):
         with self.assertRaises(ValueError):
@@ -271,7 +345,7 @@ class EngineTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             SimilarityConfig(weight_title=0.5, weight_content=0.6)
         with self.assertRaises(ValueError):
-            SimilarityConfig(search_weight_title=0.5, search_weight_abstract=0.6)
+            SimilarityConfig(search_weight_tfidf=0.5, search_weight_sbert=0.6)
 
 
 class ValidationTest(unittest.TestCase):

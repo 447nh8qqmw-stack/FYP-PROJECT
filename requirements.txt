@@ -1,0 +1,6 @@
+# Standalone OCR tool + database (install now)
+streamlit>=1.40
+pytesseract>=0.3.10
+Pillow>=10.0
+pymupdf>=1.24
+pandas>=2.0

@@ -1,0 +1,6 @@
+# For the NEXT stages (TF-IDF, Sentence-BERT, notebooks). Do not install yet:
+# sentence-transformers downloads PyTorch, which is several GB.
+scikit-learn>=1.3
+numpy>=1.24
+sentence-transformers>=2.7
+jupyter>=1.0

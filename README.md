@@ -1,4 +1,4 @@
-# PSM project: six-table database and standalone OCR tool
+# PSM project: SISTEM PERSAMAAN PSM BERDASARKAN TAJUK,KATEGORI,DAN ABSTRAK MENGGUNAKAN LAWDAH TF-IDF dan SENTENCEBERT
 
 This package covers the first stage only: the SQLite database (`psm.db`) and the OCR tool you will use to collect real historical PSM abstracts. There is no web interface, no TF-IDF and no Sentence-BERT yet. The OCR tool is a separate data collection aid and has no place in the final system.
 
